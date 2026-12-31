@@ -156,7 +156,7 @@ pub fn generate_jwt_token(
 ) -> Result<String, JwtError> {
     // Reading a private key:
     // rsa-2048.p8 -> public key -> der bytes -> hash
-    let pkey = rsa::RsaPrivateKey::from_pkcs8_pem(private_key_pem)?;
+    let pkey = rsa::PrivateKey::from_pkcs8_pem(private_key_pem)?;
     let pubk = pkey.to_public_key().to_public_key_der()?;
 
     // Snowflake's JWT iss/sub take the account-locator-only form even when the
@@ -185,7 +185,27 @@ pub fn generate_jwt_token(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_region_from_identifier;
+    use super::{generate_jwt_token, pubkey_fingerprint, strip_region_from_identifier, Claims};
+    use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+    use rsa::pkcs1::EncodeRsaPublicKey;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+
+    #[test]
+    fn token_verifies_against_the_public_key_and_carries_its_fingerprint() {
+        let private_key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let public_key = private_key.to_public_key();
+        let pem = private_key.to_pkcs8_pem(LineEnding::LF).unwrap();
+
+        let token = generate_jwt_token(&pem, "ACCOUNT.REGION.CLOUD.USER").unwrap();
+
+        let decoding_key = DecodingKey::from_rsa_der(public_key.to_pkcs1_der().unwrap().as_bytes());
+        let claims = decode::<Claims>(&token, &decoding_key, &Validation::new(Algorithm::RS256))
+            .unwrap()
+            .claims;
+        let fingerprint = pubkey_fingerprint(public_key.to_public_key_der().unwrap().as_bytes());
+        assert_eq!(claims.sub, "ACCOUNT.USER");
+        assert_eq!(claims.iss, format!("ACCOUNT.USER.SHA256:{fingerprint}"));
+    }
 
     #[test]
     fn two_segments_unchanged() {
